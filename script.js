@@ -9,6 +9,7 @@ const TOOLBOX_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwig3VPbAHVA
 
 const ALLOWED_USERS = [
   "bshray",
+  "ynnk99",
 ];
 
 const SPREADSHEET_ID = "1EOdL6_zBRiOMi-2waaJnxQvpZt5ivvB9SfJOnjJn-lE";
