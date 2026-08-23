@@ -2,7 +2,7 @@
 //  CONFIG
 // ═══════════════════════════════════════════════════════════════════════════
 
-const TWITCH_CLIENT_ID   = "n3oqt780bnsi3lb2gzinxdbrrazork";
+const TWITCH_CLIENT_ID   = "zl4dymhk30wbsvo7lxqzgnodwcq9nh";
 const TWITCH_REDIRECT_URI = window.location.origin + window.location.pathname;
 const APPS_SCRIPT_URL    = "https://script.google.com/macros/s/AKfycbwig3VPbAHVADharXoRE0VPKgMOoaDAGlWigCbjKs7Bclj9WElhRLmgVHKgw1oylDH4/exec";
 const TOOLBOX_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwig3VPbAHVADharXoRE0VPKgMOoaDAGlWigCbjKs7Bclj9WElhRLmgVHKgw1oylDH4/exec";
