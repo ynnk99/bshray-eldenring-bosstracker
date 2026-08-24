@@ -11,6 +11,7 @@ const ALLOWED_USERS = [
   "bshray",
   "ynnk99",
   "oemerrd",
+  "x_spiky",
 ];
 
 const SPREADSHEET_ID = "1EOdL6_zBRiOMi-2waaJnxQvpZt5ivvB9SfJOnjJn-lE";
