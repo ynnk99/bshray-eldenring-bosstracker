@@ -113,6 +113,7 @@ const TOGGLE_CELL_ADDR = {
   T1: cellAddr(SHEET_COL.FILTER_OPEN_DONE, 1),
   T2: cellAddr(SHEET_COL.FILTER_OPEN_DONE, 2),
   Z1: cellAddr(SHEET_COL.HIDE_OVERLAY, 1),
+  Z2: cellAddr(SHEET_COL.HIDE_OVERLAY, 2),
 };
 
 // Vorab berechnete 0-basierte Spaltenindizes für die Boss-Zeilen (A-H),
@@ -365,7 +366,7 @@ function renderBossLevelPanel() {
 // ─── EDITOR TOOLBOX ────────────────────────────────────────────────────────
 var toolboxTimerTick = null;
 // Interne, stabile IDs (siehe TOGGLE_CELL_ADDR oben für die tatsächliche Sheet-Zelle).
-var toolboxCellState = { O1: false, O2: false, R1: true, R2: true, T1: false, T2: false, Z1: false };
+var toolboxCellState = { O1: false, O2: false, R1: true, R2: true, T1: false, T2: false, Z1: false, Z2: false };
 var toolboxPendingCells = {}; // cell → timestamp, schützt Button-States vor Sheet-Überschreibung
 
 function toolboxInit() {
@@ -560,7 +561,7 @@ var CELL_MAP = {
   O1: [SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.TIMER_VISIBLE)], O2: [SHEET_ROW.DLC_FLAGS, colIdx(SHEET_COL.TIMER_VISIBLE)],
   R1: [SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.BASEGAME_DLC)],  R2: [SHEET_ROW.DLC_FLAGS, colIdx(SHEET_COL.BASEGAME_DLC)],
   T1: [SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.FILTER_OPEN_DONE)], T2: [SHEET_ROW.DLC_FLAGS, colIdx(SHEET_COL.FILTER_OPEN_DONE)],
-  Z1: [SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.HIDE_OVERLAY)]
+  Z1: [SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.HIDE_OVERLAY)], Z2: [SHEET_ROW.DLC_FLAGS, colIdx(SHEET_COL.HIDE_OVERLAY)]
 };
 
 function toolboxPatchCell(cell, value) {
@@ -688,6 +689,7 @@ function toolboxSyncFromRows(rows) {
   syncCell('T1', SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.FILTER_OPEN_DONE), 'etb-btn-T1');
   syncCell('T2', SHEET_ROW.DLC_FLAGS,  colIdx(SHEET_COL.FILTER_OPEN_DONE), 'etb-btn-T2');
   syncCell('Z1', SHEET_ROW.BASE_FLAGS, colIdx(SHEET_COL.HIDE_OVERLAY),  'etb-btn-Z1');
+  syncCell('Z2', SHEET_ROW.DLC_FLAGS,  colIdx(SHEET_COL.HIDE_OVERLAY),  'etb-btn-Z2');
   toolboxSyncTimerUI();
   toolboxInit();
 }
