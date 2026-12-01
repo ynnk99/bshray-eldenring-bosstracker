@@ -420,6 +420,7 @@ function toolboxSetElapsed() {
   toolboxPatchTimerCells();
   updateTimerDisplay();
   toolboxSyncTimerUI();
+  esTimerPush();
 
   if (TOOLBOX_SCRIPT_URL) {
     fetch(TOOLBOX_SCRIPT_URL
@@ -439,6 +440,7 @@ function toolboxSetTimerLabel() {
 
   // Lokal sofort anwenden
   timerLabel = label;
+  if (esActive() && EDITOR_SYNC_TIMER) esPut("bTimerLabel", label || null);
   var labelEl = document.getElementById("val-timer-label");
   if (labelEl) labelEl.textContent = timerLabel ? timerLabel + ":" : "Aktueller Boss:";
 
@@ -465,6 +467,7 @@ document.addEventListener('click', function(e) {
 });
 
 function toolboxWriteCell(cell, value) {
+  if (/^(O1|O2|R1|R2|T1|T2|Z1|Z2)$/.test(cell)) esToolWrite(cell, String(value).toUpperCase() === "TRUE");
   if (!isAuthorized() || !TOOLBOX_SCRIPT_URL) return;
   // "cell" ist die interne Toggle-ID (O1, R1, ...) oder bereits eine echte
   // A1-Adresse (z.B. "M1"/"M2" für den Timer) – im ersten Fall über
@@ -537,6 +540,7 @@ function toolboxToggleTimer() {
   }
   updateTimerDisplay();
   toolboxSyncTimerUI();
+  esTimerPush();
 }
 
 function toolboxTimerReset() {
@@ -552,6 +556,7 @@ function toolboxTimerReset() {
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
   updateTimerDisplay();
   toolboxSyncTimerUI();
+  esTimerPush();
 }
 
 // Patch helpers – keep cachedRows in sync so next real fetch doesn't revert
@@ -671,6 +676,7 @@ function toolboxUpdateTimerDisplay() {
 
 function toolboxSyncFromRows(rows) {
   if (!isAuthorized()) return;
+  if (editorSync.on && editorSync.data) { esApplyTool(); toolboxSyncTimerUI(); toolboxInit(); return; }
   var now = Date.now();
   var GRACE = 10000;
   function getCell(r, c) {
@@ -966,7 +972,7 @@ function updateLoginUI() {
 // Boss-Zeilen (Haken, Tode, Pin, Level) sind im Editor-Sync-Modus gesperrt – die kommen aus dem Editor.
 // Alles andere (Toolbox, Clips, Bingo, NG+) bleibt für Editoren wie bisher bedienbar.
 function isBossEditable() {
-  return isAuthorized() && !(typeof editorSync !== "undefined" && editorSync.on);
+  return isAuthorized() && !(typeof editorSync !== "undefined" && editorSync.on && !editorSync.canWrite);
 }
 
 function isAuthorized() {
@@ -1030,6 +1036,7 @@ function checkLiveStatus() {
 // ═══════════════════════════════════════════════════════════════════════════
 
 function writeToSheet(area, boss, action, value) {
+  esBossWrite(area, boss, action, value); // Editor-Sync: zusätzlich in den Editor schreiben (Sheet bleibt als Zweitkopie)
   if (APPS_SCRIPT_URL === "DEINE_APPS_SCRIPT_URL_HIER" || !APPS_SCRIPT_URL) {
     console.warn("[Sheet] Apps Script URL nicht konfiguriert – Änderung nur lokal.");
     return;
@@ -1114,6 +1121,7 @@ function updateFieldDeathsVisibility() {
 }
 
 function writeFieldDeathsToSheet(type, value) {
+  esFieldDeaths(type, value);
   if (!APPS_SCRIPT_URL) return;
   var url = APPS_SCRIPT_URL
     + "?action=setFieldDeaths"
@@ -2610,6 +2618,7 @@ function processData(rows) {
     var fieldDeathsColIdx = colIdx(SHEET_COL.FIELD_DEATHS);
     var fdBase = rows[SHEET_ROW.DLC_FLAGS]     && rows[SHEET_ROW.DLC_FLAGS].c[fieldDeathsColIdx]     ? (Number(rows[SHEET_ROW.DLC_FLAGS].c[fieldDeathsColIdx].v)     || 0) : 0;
     var fdDlc  = rows[SHEET_ROW.DLC_DEATH_ROW] && rows[SHEET_ROW.DLC_DEATH_ROW].c[fieldDeathsColIdx] ? (Number(rows[SHEET_ROW.DLC_DEATH_ROW].c[fieldDeathsColIdx].v) || 0) : 0;
+    if (editorSync.on && editorSync.data) { esBuildMap(); fdBase = esFieldDeathsGet("base"); fdDlc = esFieldDeathsGet("dlc"); }
     if (!fieldDeathsTimer.base && Date.now() - fieldDeathsPending.base > FIELD_DEATHS_GRACE) { fieldDeaths.base = fdBase; document.getElementById("fdeath-val-base").textContent = fdBase; }
     if (!fieldDeathsTimer.dlc  && Date.now() - fieldDeathsPending.dlc  > FIELD_DEATHS_GRACE) { fieldDeaths.dlc  = fdDlc;  document.getElementById("fdeath-val-dlc").textContent  = fdDlc; }
     document.getElementById("field-deaths-bar").style.display = "flex";
@@ -2626,7 +2635,9 @@ function processData(rows) {
     document.getElementById("btn-basegame").classList.toggle("active", showBase);
     document.getElementById("btn-dlc").classList.toggle("active", showDLC);
     updateFieldDeathsVisibility();
+    if (editorSync.on) editorSync.toolInit = false;
   }
+  if (editorSync.on && editorSync.data && !editorSync.toolInit) esApplyTool();
 
   // Only overwrite local timer state if no recent toolbox action (10s grace period)
   if (!pendingLocalTimer || Date.now() - pendingLocalTimer > 10000) {
@@ -3820,9 +3831,12 @@ window.addEventListener("popstate", function() {
 var EDITOR_SYNC_DB  = "https://mahluna-overlays-default-rtdb.europe-west1.firebasedatabase.app";
 var EDITOR_SYNC_KEY = "qAhij3NHJcAGjJdPPBn259g7";
 var EDITOR_SYNC_ID  = "ov_l61o1r4z";
-var EDITOR_SYNC_TIMER = false; // true = Timer der Seite folgt dem Timer im Editor (aus = Timer bleibt wie bisher über die Toolbox/das Sheet)
+var EDITOR_SYNC_TIMER = true;  // Timer, Timer-Anzeige und Beschriftung laufen mit dem Editor (in beide Richtungen)
+// Schreiben von der Seite in den Editor (Login der Seiten-Twitch-App -> Worker -> Firebase). Ohne diese zwei Werte ist die Seite nur lesend.
+var EDITOR_SYNC_WORKER  = "https://twitch-login.yalobroo.workers.dev";
+var EDITOR_SYNC_API_KEY = "AIzaSyAxDoVm3JmBZlU7-o6lmg6M2RdWfNaqCD8";
 
-var editorSync = { on: false, key: "", id: "", data: null, map: null, mapText: null, es: null, matched: 0, total: 0, unmatched: [], poll: null, t: 0 };
+var editorSync = { on: false, key: "", id: "", data: null, map: null, mapText: null, es: null, matched: 0, total: 0, unmatched: [], poll: null, t: 0, canWrite: false, sid: "", idToken: "", refreshToken: "", authBusy: false, retryAt: 0, errShown: false, toolInit: false, q: {}, qT: 0 };
 
 function esNorm(x) {
   return String(x == null ? "" : x).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -3870,14 +3884,17 @@ function esBuildMap() {
   editorSync.map = { byFull: byFull, byName: byName, flat: flat, groups: flat.groups };
   editorSync.mapText = d.bossText;
 }
-function esLookup(area, boss) {
+function esFind(area, boss) {
   if (!editorSync.data || !editorSync.map) return null;
   var m = editorSync.map, a = esNorm(area), b = esNorm(boss), hit = m.byFull[a + "|" + b];
   if (!hit) { var c = m.byName[b]; if (c && c.length === 1) hit = c[0]; }
   if (!hit && boss.indexOf("/") >= 0) { // Sheet-Namen wie "A / B": jeden Teil einzeln versuchen
     boss.split("/").some(function(p) { var q = esNorm(p); hit = m.byFull[a + "|" + q] || ((m.byName[q] || []).length === 1 ? m.byName[q][0] : null); return !!hit; });
   }
-  if (!hit) return null;
+  return hit || null;
+}
+function esLookup(area, boss) {
+  var hit = esFind(area, boss); if (!hit) return null;
   var st = (editorSync.data.bst || {})[hit.id] || {};
   return { done: !!st.d, ts: Number(st.d) > 1 ? Number(st.d) : 0, deaths: Math.max(0, Number(st.x) || 0), pinned: !!st.p };
 }
@@ -3906,6 +3923,7 @@ function esChanged() {
   esRenderTimer = setTimeout(function() {
     esRenderTimer = null;
     esBuildMap();
+    if (!editorSync.toolInit && !isAuthorized()) esApplyTool();
     if (typeof renderFromCache === "function") renderFromCache();
     esUpdateStats();
     var tx = document.getElementById("refresh-text");
@@ -3957,6 +3975,140 @@ function esConnect() {
     es.onerror = function() { if (es.readyState === 2) { esStartPoll(); } };
   } catch (e) { esStartPoll(); }
 }
+
+// ── Seite -> Editor (Schreiben) ───────────────────────────────────────────
+function esGroups() { return (editorSync.map && editorSync.map.groups) || []; }
+function esSetAuth(j) {
+  editorSync.idToken = j.idToken || j.id_token; editorSync.refreshToken = j.refreshToken || j.refresh_token;
+  var sec = Number(j.expiresIn || j.expires_in) || 3600;
+  clearTimeout(editorSync.refreshT);
+  editorSync.refreshT = setTimeout(esRefresh, Math.max(60, sec - 300) * 1000);
+}
+function esLoseAuth(msg) {
+  var was = editorSync.canWrite;
+  editorSync.canWrite = false; editorSync.idToken = ""; editorSync.refreshToken = ""; clearTimeout(editorSync.refreshT);
+  editorSync.retryAt = Date.now() + 30000;
+  if (was) { renderFromCache(); toolboxInit(); }
+  if (msg && !editorSync.errShown) { editorSync.errShown = true; showToast("⚠ Editor-Sync nur lesend: " + msg, 8000); }
+}
+function esRefresh() {
+  if (!editorSync.refreshToken) return;
+  fetch("https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(EDITOR_SYNC_API_KEY), {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(editorSync.refreshToken)
+  }).then(function(r) { return r.json(); }).then(function(j) {
+    if (!j.id_token) throw new Error("Token-Erneuerung fehlgeschlagen");
+    esSetAuth(j);
+  }).catch(function() { esLoseAuth(""); });
+}
+function esLogin() {
+  if (editorSync.authBusy) return;
+  editorSync.authBusy = true;
+  var wk = String(EDITOR_SYNC_WORKER).replace(/\/+$/, "");
+  fetch(wk + "/page-login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: getTwitchToken(), key: editorSync.key }) })
+    .then(function(r) { return r.json(); })
+    .then(function(j) {
+      if (!j.customToken) throw new Error(j.error || "Anmeldung abgelehnt");
+      editorSync.sid = j.sid;
+      return fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=" + encodeURIComponent(EDITOR_SYNC_API_KEY), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: j.customToken, returnSecureToken: true })
+      }).then(function(r) { return r.json(); });
+    })
+    .then(function(j) {
+      if (!j.idToken) throw new Error((j.error && j.error.message) || "Firebase-Anmeldung fehlgeschlagen");
+      esSetAuth(j); editorSync.canWrite = true; editorSync.errShown = false;
+      renderFromCache(); toolboxInit();
+      showToast("✔ Editor-Sync: Änderungen auf der Seite gehen jetzt live in den Editor", 4000);
+    })
+    .catch(function(e) { esLoseAuth(e && e.message || "Anmeldung fehlgeschlagen"); })
+    .then(function() { editorSync.authBusy = false; });
+}
+function esWatchAuth() {
+  if (!editorSync.on || !EDITOR_SYNC_WORKER || !EDITOR_SYNC_API_KEY) return;
+  if (editorSync.canWrite && !getTwitchToken()) { esLoseAuth(""); editorSync.errShown = false; return; }
+  if (!editorSync.canWrite && !editorSync.authBusy && Date.now() >= editorSync.retryAt && isAuthorized() && getTwitchToken()) esLogin();
+}
+// Pfad relativ zum Widget, z.B. "bst/<id>/d". Wert null = löschen. Sofort lokal anzeigen, gebündelt schreiben.
+function esPut(rel, val) {
+  if (!(editorSync.on && editorSync.canWrite && editorSync.data)) return false;
+  if (val === undefined) val = null;
+  editorSync.data = esSetPath(editorSync.data, "/" + rel, val === null ? null : val);
+  editorSync.q[rel] = val;
+  clearTimeout(editorSync.qT);
+  editorSync.qT = setTimeout(esFlush, 60);
+  esChanged();
+  return true;
+}
+function esFlush() {
+  var q = editorSync.q; editorSync.q = {}; editorSync.qT = 0;
+  var keys = Object.keys(q); if (!keys.length || !editorSync.idToken) return;
+  var up = {}, w = editorSync.id, sid = editorSync.sid, k = editorSync.key;
+  keys.forEach(function(rel) { up["streamers/" + sid + "/overlays/" + w + "/" + rel] = q[rel]; up["obs/" + k + "/" + w + "/" + rel] = q[rel]; });
+  fetch(EDITOR_SYNC_DB + "/.json?auth=" + encodeURIComponent(editorSync.idToken), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(up) })
+    .then(function(r) {
+      if (r.status === 401 || r.status === 403) { esLoseAuth("Keine Berechtigung zum Schreiben (Regeln/Freigabe prüfen)"); }
+      else if (!r.ok) { showToast("⚠ Editor-Sync: Speichern fehlgeschlagen (" + r.status + ")", 5000); }
+      if (!r.ok) esPollOnce(); // lokale Anzeige zurück auf den Stand im Editor
+    })
+    .catch(function() { showToast("⚠ Editor-Sync: keine Verbindung", 4000); esPollOnce(); });
+}
+function esActive() { return editorSync.on && editorSync.canWrite && !!editorSync.data; }
+function esBossWrite(area, boss, action, value) {
+  if (!esActive()) return false;
+  var hit = esFind(area, boss); if (!hit) return false;
+  var base = "bst/" + hit.id + "/";
+  if (action === "setDone")   { return esPut(base + "d", String(value).toUpperCase() === "TRUE" ? Date.now() : null); }
+  if (action === "setDeaths") { var n = Math.max(0, Math.min(99999, Math.floor(Number(value) || 0))); return esPut(base + "x", n > 0 ? n : null); }
+  if (action === "setPinned") { return esPut(base + "p", String(value).toUpperCase() === "TRUE" ? 1 : null); }
+  return false;
+}
+function esFieldDeaths(type, value) { // Feldtode Base/DLC = "Sonstige Tode" der 1. / 2. Gruppe im Editor
+  if (!esActive()) return false;
+  var g = esGroups()[type === "dlc" ? 1 : 0]; if (!g) return false;
+  var n = Math.max(0, Math.min(99999, Math.floor(Number(value) || 0)));
+  return esPut("bOtherG/" + g.id, n > 0 ? n : null);
+}
+function esFieldDeathsGet(type) {
+  var g = esGroups()[type === "dlc" ? 1 : 0], og = (editorSync.data && editorSync.data.bOtherG) || {};
+  return g ? (Number(og[g.id]) || 0) : 0;
+}
+// Toolbox-Zelle -> Editor-Feld
+function esToolWrite(cell, v) {
+  if (!esActive()) return;
+  var d = editorSync.data, view = d.bView || "list", filt = d.bFilter || "all";
+  switch (cell) {
+    case "O1": esPut("bTimer", !!v); break;
+    case "O2": esPut("bView", v ? "simple" : (view === "simple" ? "list" : view)); break;
+    case "Z2": esPut("bView", v ? "top"    : (view === "top"    ? "list" : view)); break;
+    case "T1": esPut("bFilter", v ? "open" : (filt === "open" ? "all" : filt)); break;
+    case "T2": esPut("bFilter", v ? "done" : (filt === "done" ? "all" : filt)); break;
+    case "R1": case "R2": { var g = esGroups()[cell === "R1" ? 0 : 1]; if (g) esPut("bHide/" + g.id, v ? null : 1); break; }
+    case "Z1": esPut("visible", !v); break;
+  }
+}
+function esToolStates() {
+  var d = editorSync.data || {}, view = d.bView || "list", filt = d.bFilter || "all", hide = d.bHide || {}, g = esGroups();
+  var st = { O1: d.bTimer !== false, O2: view === "simple", Z2: view === "top", T1: filt === "open", T2: filt === "done", Z1: d.visible === false };
+  if (g.length >= 2) { st.R1 = !hide[g[0].id]; st.R2 = !hide[g[1].id]; }
+  return st;
+}
+function esApplyTool() {
+  if (!editorSync.data) return;
+  esBuildMap();
+  var st = esToolStates();
+  Object.keys(st).forEach(function(c) {
+    var changed = toolboxCellState[c] !== st[c];
+    toolboxCellState[c] = st[c]; toolboxSetBtnActive("etb-btn-" + c, st[c]);
+    if ((changed || !editorSync.toolInit) && "O1 R1 R2 T1 T2".indexOf(c) >= 0) toolboxApplyCell(c, st[c]);
+  });
+  editorSync.toolInit = true;
+}
+function esTimerPush() {
+  if (!esActive() || !EDITOR_SYNC_TIMER) return;
+  var run = timerStartTs > 0;
+  esPut("running", run); esPut("startedAt", run ? timerStartTs : null); esPut("accumulated", Math.max(0, timerElapsed / 1000));
+}
+
 function startEditorSync() {
   var q = new URLSearchParams(location.search), ek = q.get("ek"), ew = q.get("ew");
   if (ek === "off") { try { localStorage.removeItem("editor_sync"); } catch (e) {} return; }
@@ -3965,6 +4117,7 @@ function startEditorSync() {
   if (!/^[A-Za-z0-9_-]{6,64}$/.test(key) || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) { console.warn("[Editor-Sync] ungültiger Schlüssel/ID"); return; }
   editorSync.on = true; editorSync.key = key; editorSync.id = id;
   esConnect();
+  setInterval(esWatchAuth, 2000); esWatchAuth();
 }
 
 // ─── VISIBILITY-AWARE POLLING ────────────────────────────────────────────
