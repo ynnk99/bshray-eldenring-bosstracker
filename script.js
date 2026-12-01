@@ -963,10 +963,16 @@ function updateLoginUI() {
   toolboxInit();
 }
 
+// Boss-Zeilen (Haken, Tode, Pin, Level) sind im Editor-Sync-Modus gesperrt – die kommen aus dem Editor.
+// Alles andere (Toolbox, Clips, Bingo, NG+) bleibt für Editoren wie bisher bedienbar.
+function isBossEditable() {
+  return isAuthorized() && !(typeof editorSync !== "undefined" && editorSync.on);
+}
+
 function isAuthorized() {
   // Im Archiv-Modus (alter NG-Durchgang wird betrachtet) ist alles read-only,
   // unabhängig vom Login-Status – so bleiben abgeschlossene Runs unveränderbar.
-  return userIsEditor && currentUser !== null && !viewingArchive && !(typeof editorSync !== "undefined" && editorSync.on);
+  return userIsEditor && currentUser !== null && !viewingArchive;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1082,7 +1088,7 @@ function applyLocalBossChange(area, boss, field, value) {
 }
 
 function adjustFieldDeaths(type, delta) {
-  if (!isAuthorized()) return;
+  if (!isBossEditable()) return;
   var newVal = Math.max(0, fieldDeaths[type] + delta);
   fieldDeaths[type] = newVal;
   document.getElementById("fdeath-val-" + type).textContent = newVal;
@@ -1131,7 +1137,7 @@ function updateBossRow(areaName, bossName, bossData) {
 
   var isDone       = bossData.done;
   var isMain       = MAIN_BOSSES.has(bossName);
-  var editClass    = isAuthorized() ? " editable" : "";
+  var editClass    = isBossEditable() ? " editable" : "";
 
   row.className    = "boss-row" + (isDone ? " done" : "") + editClass;
   var deathsEl     = row.querySelector(".boss-deaths");
@@ -1173,7 +1179,7 @@ function updateAreaHeader(areaName) {
 var menuOpen = false;
 
 function openBossMenu(e, areaName, bossName, targetEl) {
-  if (!isAuthorized()) return;
+  if (!isBossEditable()) return;
   e.stopPropagation();
 
   var area     = currentAreas[areaName];
@@ -2600,7 +2606,7 @@ function loadData() {
 
 function processData(rows) {
   cachedRows = rows;
-  if (isAuthorized()) {
+  if (isBossEditable()) {
     var fieldDeathsColIdx = colIdx(SHEET_COL.FIELD_DEATHS);
     var fdBase = rows[SHEET_ROW.DLC_FLAGS]     && rows[SHEET_ROW.DLC_FLAGS].c[fieldDeathsColIdx]     ? (Number(rows[SHEET_ROW.DLC_FLAGS].c[fieldDeathsColIdx].v)     || 0) : 0;
     var fdDlc  = rows[SHEET_ROW.DLC_DEATH_ROW] && rows[SHEET_ROW.DLC_DEATH_ROW].c[fieldDeathsColIdx] ? (Number(rows[SHEET_ROW.DLC_DEATH_ROW].c[fieldDeathsColIdx].v) || 0) : 0;
@@ -2635,7 +2641,7 @@ function processData(rows) {
   timerLabel = (rows[SHEET_ROW.LABEL_ROW] && rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx] && rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx].v)
     ? String(rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx].v).trim()
     : "";
-  if (editorSync.on && editorSync.data) {
+  if (editorSync.on && editorSync.data && EDITOR_SYNC_TIMER) {
     var ed = editorSync.data;
     timerElapsed = Math.max(0, Math.floor((Number(ed.accumulated) || 0) * 1000));
     timerStartTs = ed.running && Number(ed.startedAt) > 0 ? Number(ed.startedAt) : 0;
@@ -2826,12 +2832,12 @@ function renderAreas(areas) {
     pinnedList.innerHTML = "";
     allPinned.forEach(function(b) {
       var isMain    = MAIN_BOSSES.has(b.boss);
-      var editClass = isAuthorized() ? " editable" : "";
+      var editClass = isBossEditable() ? " editable" : "";
       var card      = document.createElement("div");
       card.className    = "pinned-card" + (b.done ? " done" : "") + editClass;
       card.dataset.boss = b.boss;
       card.dataset.area = b.area;
-      if (isAuthorized()) {
+      if (isBossEditable()) {
         card.addEventListener("click", function(e) {
           openBossMenu(e, b.area, b.boss, card);
         });
@@ -2842,7 +2848,7 @@ function renderAreas(areas) {
       }
       card.innerHTML = '<span class="pinned-deaths">📌 ' + (b.deaths > 0 ? b.deaths : "–") + '</span>'
         + '<span class="pinned-name' + (isMain ? " main-boss" : "") + '">' + escHtml(b.boss) + '</span>'
-        + (isAuthorized() ? '<span class="boss-edit-hint" data-tip="Bearbeiten" data-tip-always="1">✏</span>' : '');
+        + (isBossEditable() ? '<span class="boss-edit-hint" data-tip="Bearbeiten" data-tip-always="1">✏</span>' : '');
       pinnedList.appendChild(card);
     });
   } else {
@@ -2919,13 +2925,13 @@ function renderAreas(areas) {
 function renderBossRow(b, areaName) {
   var isMain     = MAIN_BOSSES.has(b.boss);
   var deathClass = b.deaths === 0 ? " boss-deaths-zero" : "";
-  var editClass  = isAuthorized() ? " editable" : "";
+  var editClass  = isBossEditable() ? " editable" : "";
 
-  var clickAttr = isAuthorized()
+  var clickAttr = isBossEditable()
     ? ' onclick="openBossMenu(event,\'' + escAttr(areaName) + '\',\'' + escAttr(b.boss) + '\')"'
     : '';
 
-  var ctxAttr = isAuthorized()
+  var ctxAttr = isBossEditable()
     ? ' oncontextmenu="openQuickClipMenu(event,\'' + escAttr(b.boss) + '\',\'' + escAttr(areaName) + '\')"'
     : '';
 
@@ -2943,7 +2949,7 @@ function renderBossRow(b, areaName) {
     + '<span class="boss-name' + (isMain ? " main" : "") + '" data-tip="' + escAttr(b.boss) + '">' + escHtml(b.boss) + '</span>'
     + clipBadge
     + '<span class="boss-check">✓</span>'
-    + (isAuthorized() ? '<span class="boss-edit-hint" data-tip="Bearbeiten" data-tip-always="1">✏</span>' : '')
+    + (isBossEditable() ? '<span class="boss-edit-hint" data-tip="Bearbeiten" data-tip-always="1">✏</span>' : '')
     + '</div>';
 }
 
@@ -3814,6 +3820,7 @@ window.addEventListener("popstate", function() {
 var EDITOR_SYNC_DB  = "https://mahluna-overlays-default-rtdb.europe-west1.firebasedatabase.app";
 var EDITOR_SYNC_KEY = "qAhij3NHJcAGjJdPPBn259g7";
 var EDITOR_SYNC_ID  = "ov_l61o1r4z";
+var EDITOR_SYNC_TIMER = false; // true = Timer der Seite folgt dem Timer im Editor (aus = Timer bleibt wie bisher über die Toolbox/das Sheet)
 
 var editorSync = { on: false, key: "", id: "", data: null, map: null, mapText: null, es: null, matched: 0, total: 0, unmatched: [], poll: null, t: 0 };
 
