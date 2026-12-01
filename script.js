@@ -3812,8 +3812,8 @@ window.addEventListener("popstate", function() {
 // Besucher) oder per Link  ?ek=<Schlüssel>&ew=<Widget-ID>  (der Editor zeigt ihn an).
 // Ausschalten per Link:  ?ek=off
 var EDITOR_SYNC_DB  = "https://mahluna-overlays-default-rtdb.europe-west1.firebasedatabase.app";
-var EDITOR_SYNC_KEY = "";   // z.B. "abcdefghijklmnop"  (OBS-Schlüssel aus dem Editor)
-var EDITOR_SYNC_ID  = "";   // Widget-ID des Boss-Trackers
+var EDITOR_SYNC_KEY = "qAhij3NHJcAGjJdPPBn259g7";
+var EDITOR_SYNC_ID  = "ov_l61o1r4z";
 
 var editorSync = { on: false, key: "", id: "", data: null, map: null, mapText: null, es: null, matched: 0, total: 0, unmatched: [], poll: null, t: 0 };
 
