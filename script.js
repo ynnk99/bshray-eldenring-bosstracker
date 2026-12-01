@@ -966,7 +966,7 @@ function updateLoginUI() {
 function isAuthorized() {
   // Im Archiv-Modus (alter NG-Durchgang wird betrachtet) ist alles read-only,
   // unabhängig vom Login-Status – so bleiben abgeschlossene Runs unveränderbar.
-  return userIsEditor && currentUser !== null && !viewingArchive;
+  return userIsEditor && currentUser !== null && !viewingArchive && !(typeof editorSync !== "undefined" && editorSync.on);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2573,7 +2573,7 @@ function setRefreshState(state) {
   } else if (state === "ok") {
     dot.className = "refresh-dot";
     var now = new Date();
-    text.textContent = "Zuletzt: " + now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    text.textContent = "Zuletzt: " + now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + esBadge();
   } else {
     dot.style.background = "#c44a3a";
     text.textContent = "Verbindungsfehler";
@@ -2635,6 +2635,13 @@ function processData(rows) {
   timerLabel = (rows[SHEET_ROW.LABEL_ROW] && rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx] && rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx].v)
     ? String(rows[SHEET_ROW.LABEL_ROW].c[timerLabelColIdx].v).trim()
     : "";
+  if (editorSync.on && editorSync.data) {
+    var ed = editorSync.data;
+    timerElapsed = Math.max(0, Math.floor((Number(ed.accumulated) || 0) * 1000));
+    timerStartTs = ed.running && Number(ed.startedAt) > 0 ? Number(ed.startedAt) : 0;
+    timerVisible = ed.bTimer !== false;
+    timerLabel   = String(ed.bTimerLabel || "").trim();
+  }
   updateTimerDisplay();
   if (timerStartTs > 0) startTimerTick(); else if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
   toolboxSyncFromRows(rows);
@@ -2670,6 +2677,15 @@ function processData(rows) {
     var pinned         = isTrue(r.c[BOSS_COL_IDX.PINNED] ? r.c[BOSS_COL_IDX.PINNED].v : false);
     // Level beim Boss-Kill, z.B. "9" oder "9/2" (gleiche Level aufsteigend nummeriert)
     var level          = (r.c[BOSS_COL_IDX.LEVEL] && r.c[BOSS_COL_IDX.LEVEL].v !== null && r.c[BOSS_COL_IDX.LEVEL].v !== "") ? String(r.c[BOSS_COL_IDX.LEVEL].v).trim() : null;
+
+    if (editorSync.on) {
+      var ov = esLookup(area, boss);
+      if (ov) {
+        done = ov.done; deaths = ov.deaths; pinned = ov.pinned;
+        if (done && ov.ts) { date = esDate(ov.ts); }
+        else if (!done) { date = ""; }
+      }
+    }
 
     if (showOnlyDone && !done) return;
     if (showOnlyOpen && done) return;
@@ -2714,7 +2730,9 @@ function processData(rows) {
   var kBase = rows[SHEET_ROW.DLC_FLAGS]     && rows[SHEET_ROW.DLC_FLAGS].c[killTotalColIdx]     ? (Number(rows[SHEET_ROW.DLC_FLAGS].c[killTotalColIdx].v)     || 0) : 0;
   var kDlc  = rows[SHEET_ROW.DLC_DEATH_ROW] && rows[SHEET_ROW.DLC_DEATH_ROW].c[killTotalColIdx] ? (Number(rows[SHEET_ROW.DLC_DEATH_ROW].c[killTotalColIdx].v) || 0) : 0;
   var globalDeaths;
-  if (showOnlyMain) {
+  if (editorSync.on && editorSync.data) {
+    globalDeaths = allBosses.reduce(function(s, b) { return s + b.deaths; }, 0) + esOtherDeaths();
+  } else if (showOnlyMain) {
     globalDeaths = allBosses.reduce(function(s, b) { return s + b.deaths; }, 0);
   } else if (showBase && showDLC)       globalDeaths = kBase + kDlc;
   else if (showBase && !showDLC) globalDeaths = kBase;
@@ -3781,6 +3799,167 @@ window.addEventListener("popstate", function() {
 // INIT
 // ═══════════════════════════════════════════════════════════════════════════
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// EDITOR-SYNC  (liest den Boss-Tracker aus dem Overlay-Editor live aus Firebase)
+// ═══════════════════════════════════════════════════════════════════════════
+// Der Editor schreibt jeden Haken / Tod sofort nach  obs/<Schlüssel>/<Widget-ID>.
+// Diese Seite hört dort nur zu (read-only, kein Token) und überlagert damit
+// Erledigt / Tode / Angepinnt / Timer der Sheet-Daten. Zuordnung der Bosse über
+// Gebiet + Bossname (Haupt- oder Übersetzungsname aus der Bossliste im Editor).
+//
+// Aktivieren: entweder unten EDITOR_SYNC_KEY/ID eintragen (gilt dann für alle
+// Besucher) oder per Link  ?ek=<Schlüssel>&ew=<Widget-ID>  (der Editor zeigt ihn an).
+// Ausschalten per Link:  ?ek=off
+var EDITOR_SYNC_DB  = "https://mahluna-overlays-default-rtdb.europe-west1.firebasedatabase.app";
+var EDITOR_SYNC_KEY = "";   // z.B. "abcdefghijklmnop"  (OBS-Schlüssel aus dem Editor)
+var EDITOR_SYNC_ID  = "";   // Widget-ID des Boss-Trackers
+
+var editorSync = { on: false, key: "", id: "", data: null, map: null, mapText: null, es: null, matched: 0, total: 0, unmatched: [], poll: null, t: 0 };
+
+function esNorm(x) {
+  return String(x == null ? "" : x).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function esHash(x) {
+  var h = 2166136261; x = String(x);
+  for (var i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+function esDate(ts) {
+  var d = new Date(Number(ts)); if (isNaN(d)) return "";
+  return String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0") + "." + d.getFullYear();
+}
+// Gleiche Grammatik wie der Editor (== Gruppe, # Gebiet, * Hauptboss, "Name | Übersetzung").
+function esParse(text) {
+  text = String(text == null ? "" : text);
+  var flat = [], groups = [], used = {}, g = null, a = null;
+  function uniq(base) { var id = esHash(base), c = 1; while (used[id]) { c++; id = esHash(base + "|" + c); } used[id] = 1; return id; }
+  function split(t) { var i = t.indexOf("|"); var p = i < 0 ? [t.trim(), ""] : [t.slice(0, i).trim(), t.slice(i + 1).trim()]; return p[0] ? p : [p[1], ""]; }
+  text.split(/\r?\n/).forEach(function(raw) {
+    var line = raw.trim(); if (!line || line.slice(0, 2) === "//") return;
+    if (line[0] === "@") return;
+    if (line.slice(0, 2) === "==") { var pg = split(line.replace(/^=+\s*/, "")); g = { name: pg[0] || "Bosse" }; g.id = uniq("g|" + g.name); groups.push(g); a = null; return; }
+    if (!g) { g = { name: "Bosse" }; g.id = uniq("g|Bosse"); groups.push(g); }
+    if (line[0] === "#") { var pa = split(line.replace(/^#+\s*/, "")); a = { name: pa[0] || "Gebiet", alt: pa[1] }; uniq("a|" + g.name + "|" + a.name); return; }
+    if (!a) { a = { name: "Allgemein", alt: "" }; uniq("a|" + g.name + "|Allgemein"); }
+    var nm = line; if (nm[0] === "*") nm = nm.slice(1).trim();
+    var pb = split(nm); nm = pb[0]; if (!nm) return;
+    flat.push({ id: uniq("b|" + g.name + "|" + a.name + "|" + nm), name: nm, alt: pb[1], area: a });
+  });
+  flat.groups = groups;
+  return flat;
+}
+function esBuildMap() {
+  var d = editorSync.data;
+  if (!d || typeof d.bossText !== "string") { editorSync.map = null; return; }
+  if (editorSync.mapText === d.bossText && editorSync.map) return;
+  var flat = esParse(d.bossText), byFull = {}, byName = {};
+  flat.forEach(function(b) {
+    var an = [esNorm(b.area.name)]; if (b.area.alt) an.push(esNorm(b.area.alt));
+    var bn = [esNorm(b.name)]; if (b.alt) bn.push(esNorm(b.alt));
+    an.forEach(function(x) { bn.forEach(function(y) { if (!byFull[x + "|" + y]) byFull[x + "|" + y] = b; }); });
+    bn.forEach(function(y) { (byName[y] = byName[y] || []).push(b); });
+  });
+  editorSync.map = { byFull: byFull, byName: byName, flat: flat, groups: flat.groups };
+  editorSync.mapText = d.bossText;
+}
+function esLookup(area, boss) {
+  if (!editorSync.data || !editorSync.map) return null;
+  var m = editorSync.map, a = esNorm(area), b = esNorm(boss), hit = m.byFull[a + "|" + b];
+  if (!hit) { var c = m.byName[b]; if (c && c.length === 1) hit = c[0]; }
+  if (!hit && boss.indexOf("/") >= 0) { // Sheet-Namen wie "A / B": jeden Teil einzeln versuchen
+    boss.split("/").some(function(p) { var q = esNorm(p); hit = m.byFull[a + "|" + q] || ((m.byName[q] || []).length === 1 ? m.byName[q][0] : null); return !!hit; });
+  }
+  if (!hit) return null;
+  var st = (editorSync.data.bst || {})[hit.id] || {};
+  return { done: !!st.d, ts: Number(st.d) > 1 ? Number(st.d) : 0, deaths: Math.max(0, Number(st.x) || 0), pinned: !!st.p };
+}
+function esOtherDeaths() {
+  var d = editorSync.data || {}, hide = d.bHide || {}, n = Number(d.bOther) || 0, og = d.bOtherG || {};
+  ((editorSync.map && editorSync.map.groups) || []).forEach(function(g) { if (!hide[g.id]) n += Number(og[g.id]) || 0; });
+  return n;
+}
+function esBadge() {
+  if (!editorSync.on) return "";
+  if (!editorSync.data) return " · Editor-Sync: verbinde…";
+  return " · Editor-Sync " + editorSync.matched + "/" + editorSync.total;
+}
+function esUpdateStats() {
+  esBuildMap();
+  var tot = 0, ok = 0, un = [];
+  Object.keys(currentAreas || {}).forEach(function(an) {
+    currentAreas[an].bosses.forEach(function(b) { tot++; if (esLookup(an, b.boss)) ok++; else un.push(an + " / " + b.boss); });
+  });
+  editorSync.total = tot; editorSync.matched = ok; editorSync.unmatched = un;
+}
+var esRenderTimer = null;
+function esChanged() {
+  editorSync.t = Date.now();
+  if (esRenderTimer) return;
+  esRenderTimer = setTimeout(function() {
+    esRenderTimer = null;
+    esBuildMap();
+    if (typeof renderFromCache === "function") renderFromCache();
+    esUpdateStats();
+    var tx = document.getElementById("refresh-text");
+    if (tx && /Zuletzt/.test(tx.textContent)) tx.textContent = tx.textContent.replace(/ · Editor-Sync.*$/, "") + esBadge();
+    if (editorSync.unmatched.length) console.info("[Editor-Sync] nicht zugeordnet (" + editorSync.unmatched.length + "):", editorSync.unmatched);
+  }, 120);
+}
+function esSetPath(root, path, val) {
+  var parts = String(path || "/").split("/").filter(Boolean);
+  if (!parts.length) return val;
+  if (!root || typeof root !== "object") root = {};
+  var cur = root;
+  for (var i = 0; i < parts.length - 1; i++) { if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") cur[parts[i]] = {}; cur = cur[parts[i]]; }
+  var last = parts[parts.length - 1];
+  if (val === null || val === undefined) delete cur[last]; else cur[last] = val;
+  return root;
+}
+function esUrl() { return EDITOR_SYNC_DB + "/obs/" + encodeURIComponent(editorSync.key) + "/" + encodeURIComponent(editorSync.id) + ".json"; }
+function esPollOnce() {
+  fetch(esUrl() + "?nocache=" + Date.now()).then(function(r) { return r.json(); }).then(function(j) {
+    if (j && typeof j === "object") { editorSync.data = j; esChanged(); }
+  }).catch(function() {});
+}
+function esStartPoll() {
+  if (editorSync.poll) return;
+  esPollOnce();
+  editorSync.poll = setInterval(function() { if (!document.hidden) esPollOnce(); }, 8000);
+}
+function esConnect() {
+  if (typeof EventSource === "undefined") { esStartPoll(); return; }
+  try {
+    var es = new EventSource(esUrl());
+    editorSync.es = es;
+    function apply(ev, merge) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (!m) return;
+      if (merge) {
+        var base = editorSync.data;
+        Object.keys(m.data || {}).forEach(function(k) { base = esSetPath(base, (m.path === "/" ? "" : m.path) + "/" + k, m.data[k]); });
+        editorSync.data = base;
+      } else {
+        editorSync.data = esSetPath(editorSync.data, m.path, m.data);
+      }
+      esChanged();
+    }
+    es.addEventListener("put",   function(ev) { apply(ev, false); });
+    es.addEventListener("patch", function(ev) { apply(ev, true); });
+    es.addEventListener("cancel", function() { try { es.close(); } catch (e) {} esStartPoll(); });
+    es.onerror = function() { if (es.readyState === 2) { esStartPoll(); } };
+  } catch (e) { esStartPoll(); }
+}
+function startEditorSync() {
+  var q = new URLSearchParams(location.search), ek = q.get("ek"), ew = q.get("ew");
+  if (ek === "off") { try { localStorage.removeItem("editor_sync"); } catch (e) {} return; }
+  var key = ek || EDITOR_SYNC_KEY, id = ew || EDITOR_SYNC_ID;
+  if (!key || !id) return;
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(key) || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) { console.warn("[Editor-Sync] ungültiger Schlüssel/ID"); return; }
+  editorSync.on = true; editorSync.key = key; editorSync.id = id;
+  esConnect();
+}
+
 // ─── VISIBILITY-AWARE POLLING ────────────────────────────────────────────
 // Pollt seltener, wenn der Tab im Hintergrund ist – z.B. weil nebenbei auf
 // einem 2. Monitor ein Twitch-Stream läuft. Sobald der Tab wieder sichtbar
@@ -3829,3 +4008,4 @@ checkLiveStatus();
 pollers.push(createPoller(checkLiveStatus, 60000, 120000));
 loadBingo();
 pollers.push(createPoller(loadBingo,      10000,  45000));
+if (window.cookieConsent && typeof window.cookieConsent.onReady === "function") window.cookieConsent.onReady(startEditorSync); else startEditorSync();
